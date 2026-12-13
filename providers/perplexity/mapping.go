@@ -1,10 +1,19 @@
 package perplexity
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/petal-labs/iris/v2/core"
 )
+
+// minMaxTokens is the smallest max_tokens value the Perplexity chat
+// completions API accepts. Smaller values are rejected with HTTP 400.
+const minMaxTokens = 16
+
+// emptyToolParameters is the JSON Schema sent for a tool with no arguments.
+// The chat completions schema requires parameters.type and parameters.properties.
+var emptyToolParameters = json.RawMessage(`{"type":"object","properties":{}}`)
 
 // mapMessages converts Iris messages to Perplexity message format.
 func mapMessages(msgs []core.Message) []perplexityMessage {
@@ -19,8 +28,8 @@ func mapMessages(msgs []core.Message) []perplexityMessage {
 }
 
 // mapTools converts Iris tools to Perplexity tool format.
-// A tool with an empty schema (no parameters) is transmitted with an empty
-// object schema.
+// A tool with an empty schema (no parameters) is transmitted with an object
+// schema so name, description, and parameters are all present on function.
 func mapTools(irisTools []core.Tool) []perplexityTool {
 	if len(irisTools) == 0 {
 		return nil
@@ -28,21 +37,40 @@ func mapTools(irisTools []core.Tool) []perplexityTool {
 
 	result := make([]perplexityTool, len(irisTools))
 	for i, t := range irisTools {
-		params := t.Schema().JSONSchema
-
-		// Default to empty object for no-parameter tools
-		if len(params) == 0 {
-			params = json.RawMessage(`{}`)
-		}
-
 		result[i] = perplexityTool{
-			Type:        "function",
-			Name:        t.Name(),
-			Description: t.Description(),
-			Parameters:  params,
+			Type: "function",
+			Function: perplexityFunction{
+				Name:        t.Name(),
+				Description: t.Description(),
+				Parameters:  toolParameters(t.Schema().JSONSchema),
+			},
 		}
 	}
 	return result
+}
+
+// toolParameters returns a parameters object the chat completions schema accepts.
+// Missing, null, and empty-object schemas become {"type":"object","properties":{}}.
+func toolParameters(schema json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(schema)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) || bytes.Equal(trimmed, []byte("null")) {
+		return emptyToolParameters
+	}
+	return schema
+}
+
+// clampMaxTokens returns the max_tokens value to send. Values below the
+// Perplexity minimum are raised to that minimum. The caller's pointer is not
+// modified. A nil input stays nil so the field is omitted.
+func clampMaxTokens(n *int) *int {
+	if n == nil {
+		return nil
+	}
+	v := *n
+	if v < minMaxTokens {
+		v = minMaxTokens
+	}
+	return &v
 }
 
 // mapReasoningEffort converts Iris ReasoningEffort to Perplexity's reasoning_effort string.
@@ -73,9 +101,7 @@ func buildRequest(req *core.ChatRequest, stream bool) *perplexityRequest {
 		pReq.Temperature = req.Temperature
 	}
 
-	if req.MaxTokens != nil {
-		pReq.MaxTokens = req.MaxTokens
-	}
+	pReq.MaxTokens = clampMaxTokens(req.MaxTokens)
 
 	// Map tools if present
 	if len(req.Tools) > 0 {

@@ -247,6 +247,57 @@ func TestDoChat(t *testing.T) {
 	})
 }
 
+func TestDoChatSerializesToolsAndMaxTokens(t *testing.T) {
+	maxTokens := 10
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		json.NewEncoder(w).Encode(perplexityResponse{
+			ID:    "resp-1",
+			Model: "sonar-pro",
+			Choices: []perplexityChoice{
+				{Message: &perplexityRespMsg{Role: "assistant", Content: "ok"}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	p := New("test-key", WithBaseURL(server.URL))
+	_, err := p.doChat(context.Background(), &core.ChatRequest{
+		Model:     "sonar-pro",
+		Messages:  []core.Message{{Role: core.RoleUser, Content: "What's the weather?"}},
+		MaxTokens: &maxTokens,
+		Tools: []core.Tool{
+			&mockTool{
+				name:        "get_weather",
+				description: "Get the current weather in a given location",
+				schema:      json.RawMessage(`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}`),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("doChat() error = %v", err)
+	}
+
+	var got perplexityRequest
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("request JSON: %v\nbody: %s", err, body)
+	}
+	if got.MaxTokens == nil || *got.MaxTokens != minMaxTokens {
+		t.Fatalf("max_tokens = %v, want %d\nbody: %s", got.MaxTokens, minMaxTokens, body)
+	}
+	if len(got.Tools) != 1 {
+		t.Fatalf("tools = %d, want 1\nbody: %s", len(got.Tools), body)
+	}
+	fn := got.Tools[0].Function
+	if fn.Name != "get_weather" || fn.Description == "" || len(fn.Parameters) == 0 {
+		t.Fatalf("function = %+v, want name, description, and parameters\nbody: %s", fn, body)
+	}
+	if maxTokens != 10 {
+		t.Fatalf("caller MaxTokens mutated to %d", maxTokens)
+	}
+}
+
 func TestChatCompletionsPath(t *testing.T) {
 	if chatCompletionsPath != "/chat/completions" {
 		t.Errorf("chatCompletionsPath = %q, want %q", chatCompletionsPath, "/chat/completions")

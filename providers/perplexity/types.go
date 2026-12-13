@@ -54,11 +54,18 @@ type perplexityMessage struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 }
 
-// perplexityTool represents a tool definition in the Perplexity format.
-// Perplexity uses a flat structure with name, description, and parameters
-// at the same level as type (not nested inside a "function" wrapper).
+// perplexityTool represents a tool definition in the Perplexity chat
+// completions format. The API requires the OpenAI nested shape: name,
+// description, and parameters live on function, and all three are required.
 type perplexityTool struct {
-	Type        string          `json:"type"`
+	Type     string             `json:"type"`
+	Function perplexityFunction `json:"function"`
+}
+
+// perplexityFunction is the function definition nested inside a tool.
+// Description and parameters are required by the chat completions schema
+// even when the tool takes no arguments.
+type perplexityFunction struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters"`
