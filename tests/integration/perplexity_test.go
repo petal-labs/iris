@@ -33,6 +33,9 @@ func TestPerplexity_ChatCompletion_Temperature(t *testing.T) {
 }
 
 func TestPerplexity_ChatCompletion_MaxTokens(t *testing.T) {
+	// The shared conformance request asks for 10 completion tokens. Perplexity
+	// rejects max_tokens under 16, so the provider raises the wire value to 16
+	// before the request is sent.
 	runConformanceMaxTokens(t, perplexityChatConformanceConfig())
 }
 

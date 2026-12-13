@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Perplexity tool calls and low `max_tokens`:** chat requests now send tools in the nested chat-completions shape (`function.name`, `function.description`, and `function.parameters`) and raise `max_tokens` values below 16 to 16. Perplexity rejects the previous flat tool objects, and `max_tokens` under 16, with HTTP 400.
+
 ## [2.0.0] - 2026-11-21
 
 Iris 2.0.0 introduces full speech and real-time voice agent capabilities

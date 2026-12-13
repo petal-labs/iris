@@ -68,15 +68,15 @@ func TestMapTools(t *testing.T) {
 		if result[0].Type != "function" {
 			t.Errorf("result[0].Type = %q, want %q", result[0].Type, "function")
 		}
-		if result[0].Name != "get_weather" {
-			t.Errorf("result[0].Name = %q, want %q", result[0].Name, "get_weather")
+		if result[0].Function.Name != "get_weather" {
+			t.Errorf("result[0].Function.Name = %q, want %q", result[0].Function.Name, "get_weather")
 		}
-		if result[0].Description != "Get weather for a city" {
-			t.Errorf("result[0].Description = %q, want %q", result[0].Description, "Get weather for a city")
+		if result[0].Function.Description != "Get weather for a city" {
+			t.Errorf("result[0].Function.Description = %q, want %q", result[0].Function.Description, "Get weather for a city")
 		}
 
-		if result[1].Name != "search" {
-			t.Errorf("result[1].Name = %q, want %q", result[1].Name, "search")
+		if result[1].Function.Name != "search" {
+			t.Errorf("result[1].Function.Name = %q, want %q", result[1].Function.Name, "search")
 		}
 	})
 }
@@ -408,11 +408,167 @@ func TestMapToolCalls(t *testing.T) {
 type mockTool struct {
 	name        string
 	description string
+	schema      json.RawMessage
 }
 
-func (t *mockTool) Name() string            { return t.name }
-func (t *mockTool) Description() string     { return t.description }
-func (t *mockTool) Schema() core.ToolSchema { return core.ToolSchema{} }
+func TestMapToolsWireFormat(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}`)
+	tools := []core.Tool{
+		&mockTool{
+			name:        "get_weather",
+			description: "Get the current weather in a given location",
+			schema:      schema,
+		},
+	}
+
+	body, err := json.Marshal(mapTools(tools))
+	if err != nil {
+		t.Fatalf("json.Marshal(mapTools()) error = %v", err)
+	}
+
+	var got []map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("json.Unmarshal(tools) error = %v\nbody: %s", err, body)
+	}
+	if len(got) != 1 {
+		t.Fatalf("tools count = %d, want 1; body: %s", len(got), body)
+	}
+	if got[0]["type"] != "function" {
+		t.Errorf("type = %v, want function", got[0]["type"])
+	}
+	// Perplexity chat completions validate the nested function object.
+	// Top-level name/description/parameters are ignored and rejected as missing.
+	fn, ok := got[0]["function"].(map[string]any)
+	if !ok {
+		t.Fatalf("function = %#v, want object; body: %s", got[0]["function"], body)
+	}
+	if fn["name"] != "get_weather" {
+		t.Errorf("function.name = %v, want get_weather", fn["name"])
+	}
+	if fn["description"] != "Get the current weather in a given location" {
+		t.Errorf("function.description = %v", fn["description"])
+	}
+	params, ok := fn["parameters"].(map[string]any)
+	if !ok {
+		t.Fatalf("function.parameters = %#v, want object; body: %s", fn["parameters"], body)
+	}
+	if params["type"] != "object" {
+		t.Errorf("function.parameters.type = %v, want object", params["type"])
+	}
+	if _, ok := params["properties"].(map[string]any); !ok {
+		t.Errorf("function.parameters.properties = %#v, want object", params["properties"])
+	}
+	if _, topName := got[0]["name"]; topName {
+		t.Errorf("tool must not repeat name at the top level; body: %s", body)
+	}
+}
+
+func TestMapToolsEmptySchemaStillSendsParameters(t *testing.T) {
+	cases := []struct {
+		name   string
+		schema json.RawMessage
+	}{
+		{name: "nil schema", schema: nil},
+		{name: "empty schema", schema: json.RawMessage(`{}`)},
+		{name: "null schema", schema: json.RawMessage(`null`)},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := json.Marshal(mapTools([]core.Tool{
+				&mockTool{name: "ping", description: "", schema: tt.schema},
+			}))
+			if err != nil {
+				t.Fatalf("json.Marshal(mapTools()) error = %v", err)
+			}
+
+			var got []map[string]any
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatalf("json.Unmarshal(tools) error = %v\nbody: %s", err, body)
+			}
+			fn, ok := got[0]["function"].(map[string]any)
+			if !ok {
+				t.Fatalf("function = %#v, want object; body: %s", got[0]["function"], body)
+			}
+			if _, ok := fn["description"].(string); !ok {
+				t.Errorf("function.description missing; body: %s", body)
+			}
+			if fn["name"] != "ping" {
+				t.Errorf("function.name = %v, want ping", fn["name"])
+			}
+			params, ok := fn["parameters"].(map[string]any)
+			if !ok {
+				t.Fatalf("function.parameters = %#v, want object schema; body: %s", fn["parameters"], body)
+			}
+			if params["type"] != "object" {
+				t.Errorf("function.parameters.type = %v, want object", params["type"])
+			}
+			props, ok := params["properties"].(map[string]any)
+			if !ok {
+				t.Fatalf("function.parameters.properties = %#v, want object", params["properties"])
+			}
+			if len(props) != 0 {
+				t.Errorf("function.parameters.properties = %v, want empty object", props)
+			}
+		})
+	}
+}
+
+func TestBuildRequestMaxTokensFloor(t *testing.T) {
+	t.Run("below minimum is raised to 16", func(t *testing.T) {
+		for _, n := range []int{-1, 0, 10, 15} {
+			maxTokens := n
+			req := &core.ChatRequest{
+				Model:     "sonar",
+				Messages:  []core.Message{{Role: core.RoleUser, Content: "Hello"}},
+				MaxTokens: &maxTokens,
+			}
+
+			result := buildRequest(req, false)
+			if result.MaxTokens == nil || *result.MaxTokens != 16 {
+				t.Fatalf("MaxTokens(%d) = %v, want 16", n, result.MaxTokens)
+			}
+			if maxTokens != n {
+				t.Fatalf("caller MaxTokens mutated from %d to %d", n, maxTokens)
+			}
+			if result.MaxTokens == &maxTokens {
+				t.Fatal("clamped MaxTokens aliases the caller pointer")
+			}
+		}
+	})
+
+	t.Run("minimum and above are unchanged", func(t *testing.T) {
+		for _, n := range []int{16, 100} {
+			maxTokens := n
+			req := &core.ChatRequest{
+				Model:     "sonar",
+				Messages:  []core.Message{{Role: core.RoleUser, Content: "Hello"}},
+				MaxTokens: &maxTokens,
+			}
+			result := buildRequest(req, false)
+			if result.MaxTokens == nil || *result.MaxTokens != n {
+				t.Errorf("MaxTokens(%d) = %v, want %d", n, result.MaxTokens, n)
+			}
+		}
+	})
+
+	t.Run("unset stays omitted", func(t *testing.T) {
+		req := &core.ChatRequest{
+			Model:    "sonar",
+			Messages: []core.Message{{Role: core.RoleUser, Content: "Hello"}},
+		}
+		result := buildRequest(req, false)
+		if result.MaxTokens != nil {
+			t.Errorf("MaxTokens = %v, want nil", result.MaxTokens)
+		}
+	})
+}
+
+func (t *mockTool) Name() string        { return t.name }
+func (t *mockTool) Description() string { return t.description }
+func (t *mockTool) Schema() core.ToolSchema {
+	return core.ToolSchema{JSONSchema: t.schema}
+}
 
 func TestMapResponseCitations(t *testing.T) {
 	resp := &perplexityResponse{
